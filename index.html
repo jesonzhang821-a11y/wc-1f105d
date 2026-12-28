@@ -145,6 +145,8 @@ h1,h2,h3{margin:0}
 
 
 /* ---------- AI 美术 ---------- */
+.sprint{padding:14px;margin-bottom:12px}
+.dateinput{flex:1;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:12px;color:#fff;padding:9px 10px;font-size:14px;outline:none;color-scheme:dark}
 .hero{display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:12px;overflow:hidden}
 .hero-img{width:78px;height:88px;object-fit:cover;object-position:60% 35%;border-radius:14px;flex:0 0 auto;box-shadow:0 8px 22px -10px rgba(167,139,250,.9)}
 .hero-txt{flex:1;min-width:0}
@@ -178,6 +180,18 @@ textarea{width:100%;min-height:120px;border-radius:14px;border:1px solid var(--l
         <b>今天也来攒星能吧 ✨</b>
         <span class="muted" id="heroSub">今日进度 0 / 20</span>
         <div class="herobar"><i id="heroBar"></i></div>
+      </div>
+    </div>
+
+    <div class="panel sprint" id="sprintPanel">
+      <div class="row" style="justify-content:space-between">
+        <b style="font-size:14px">🏁 考前冲刺</b>
+        <button class="btn" id="sprintToggle" style="padding:7px 14px;font-size:13px">开启</button>
+      </div>
+      <div class="muted" id="sprintInfo" style="margin-top:8px;line-height:1.5"></div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <input type="date" id="examDate" class="dateinput">
+        <span class="muted" style="flex:0 0 auto">考试日期</span>
       </div>
     </div>
 
@@ -319,6 +333,11 @@ textarea{width:100%;min-height:120px;border-radius:14px;border:1px solid var(--l
       <button class="btn wide" id="importBtn" style="margin-top:10px">导入</button>
     </div>
     <div class="panel" style="padding:16px;margin-bottom:12px">
+      <b style="font-size:14px">答题方式</b>
+      <div class="muted" style="margin:6px 0 8px">关闭后不再出打字题（拼写/挖空），全部改为选择题</div>
+      <button class="btn ghost wide" id="inputToggle">打字题：开</button>
+    </div>
+    <div class="panel" style="padding:16px;margin-bottom:12px">
       <b style="font-size:14px">危险区</b>
       <div class="muted" style="margin:6px 0 8px">清空全部学习记录（词库和设置不受影响）</div>
       <button class="btn ghost wide" id="resetBtn">重置学习进度</button>
@@ -340,6 +359,7 @@ const PHRASE_MULT = 1.2;                     // 短语间隔系数
 const WRONG_DELAY_MS = 10 * 60 * 1000;       // 答错后 10 分钟再考（不立即重出）
 const RT_SLOW_MS = 12000;                    // 拼写超 12 秒：本次不扩张间隔
 const LEECH_WRONG = 3;                       // 错 3 次 → 顽固词
+const SPRINT_DAYS = 7;                       // 冲刺默认周期
 const FUNC_WORDS = new Set(['a','an','the','to','of','in','on','at','for','with','and','or','up','down','out','off','from','by','as','be','is','are','it','one','sb','sth']);
 
 /* ---------- data ---------- */
@@ -366,11 +386,21 @@ function defaultState() {
     streak: { last: '', count: 0 },
     daily: { date: '', answered: 0, correct: 0, newCount: 0 },
     units: null,          // null = all
-    wrong: {}             // id -> count
+    wrong: {},            // id -> count
+    settings: { input: true },          // 是否保留打字题
+    sprint: { on: false, exam: '' }     // 考前冲刺：按剩余天数分配新词 + 关打字 + 自动朗读
   };
 }
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && s.v === 1) return Object.assign(defaultState(), s); } catch (e) {}
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (raw && raw.v === 1) {
+      const s = Object.assign(defaultState(), raw);
+      s.settings = Object.assign({ input: true }, s.settings || {});
+      s.sprint = Object.assign({ on: false, exam: '' }, s.sprint || {});
+      return s;
+    }
+  } catch (e) {}
   return defaultState();
 }
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(st)); } catch (e) {} }
@@ -402,6 +432,19 @@ function wstate(id) {
   if (!st.words[id]) st.words[id] = { lv: 0, due: 0, seen: 0, ok: 0, bad: 0, lv4ok: 0, rt: 0 };
   return st.words[id];
 }
+function daysLeft() {
+  if (st.sprint.exam) {
+    const d = Math.ceil((new Date(st.sprint.exam + 'T23:59:59') - Date.now()) / 86400e3);
+    if (d >= 1) return d;
+  }
+  return SPRINT_DAYS;
+}
+function unseenCount() { return pool().filter(w => wstate(w.id).seen === 0).length; }
+function newPerDay() {
+  if (!st.sprint.on) return NEW_PER_DAY;
+  return Math.max(1, Math.ceil(unseenCount() / daysLeft()));
+}
+function inputOn() { return !st.sprint.on && st.settings.input !== false; }
 function masteredCount() {
   return allWords().filter(w => (st.words[w.id] || {}).lv >= 3).length;
 }
@@ -442,6 +485,15 @@ function distractors(target, p, key, n, samePos) {
   while (picked.length < n && rest.length) picked.push(rest.shift());
   return picked.slice(0, n);
 }
+function fillOptions(target, p, key, samePos) {
+  let ds = distractors(target, p, key, 3, samePos);
+  if (ds.length < 3) {
+    const extra = distractors(target, allWords(), key, 3 - ds.length, samePos)
+      .filter(x => !ds.some(d => d[key] === x[key]));
+    ds = ds.concat(extra);
+  }
+  return ds;
+}
 function pickWord(p, mode) {
   const now = Date.now();
   let list = p.slice();
@@ -468,7 +520,7 @@ function pickWord(p, mode) {
   const leech = new Set(Object.keys(st.wrong).filter(id => st.wrong[id] >= LEECH_WRONG));
   const review = list.filter(w => { const s = wstate(w.id); return s.seen > 0 && s.lv >= 1 && s.due <= now && !leech.has(w.id); });
   if (review.length) return review[Math.floor(Math.random() * review.length)];
-  const quota = Math.max(0, NEW_PER_DAY - (st.daily.newCount || 0));
+  const quota = Math.max(0, newPerDay() - (st.daily.newCount || 0));
   const fresh = list.filter(w => wstate(w.id).seen === 0 && !leech.has(w.id));
   if (fresh.length && quota > 0) return fresh[Math.floor(Math.random() * fresh.length)];
   return null;   // 没有到期复习 + 新词额度用完 → 收工，等 30 分钟后再来
@@ -491,14 +543,22 @@ function makeQuestion(p, mode) {
   const phr = isPhrase(w);
   let type = qTypeFor(lv);
   if (phr && (type === 'spell' || type === 'spell-hint')) type = 'cloze';   // 短语最高到挖空
-  if (type === 'listen' && !ttsOK()) type = 'en';
+  if (!inputOn()) {
+    if (type === 'spell' || type === 'spell-hint' || type === 'cloze' || type === 'en') {
+      type = Math.random() < 0.5 ? 'listen' : 'listen-cn';                  // 冲刺/免打字：全程听音选择题
+    }
+  }
+  if ((type === 'listen' || type === 'listen-cn') && !ttsOK()) type = 'en';
   const q = { w, type, options: [], answer: w.en, hint: '', cloze: null, t0: Date.now() };
   if (type === 'cn') {
     q.answer = cnText(w);
-    q.options = shuffle([w].concat(distractors(w, p, 'cn', 3, lv >= 2)).map(cnText));
+    q.options = shuffle([w].concat(fillOptions(w, p, 'cn', lv >= 2)).map(cnText));
   } else if (type === 'en' || type === 'listen') {
     q.answer = w.en;
-    q.options = shuffle([w.en].concat(distractors(w, p, 'en', 3, lv >= 2).map(x => x.en)));
+    q.options = shuffle([w.en].concat(fillOptions(w, p, 'en', lv >= 2).map(x => x.en)));
+  } else if (type === 'listen-cn') {
+    q.answer = cnText(w);
+    q.options = shuffle([w].concat(fillOptions(w, p, 'cn', lv >= 2)).map(cnText));
   } else if (type === 'cloze') {
     q.cloze = clozeOf(w.en);
     q.answer = q.cloze.target;
@@ -557,7 +617,8 @@ function startGame(mode) {
   G.recent = [];
   G.prevMastered = masteredCount();
   G.newMastered = 0;
-  G.total = mode === 'daily' ? DAILY_TARGET : mode === 'blitz' ? 999 : mode === 'weekly' ? 30 : 12;
+  G.total = mode === 'daily' ? (st.sprint.on ? 250 : DAILY_TARGET)
+          : mode === 'blitz' ? 999 : mode === 'weekly' ? 30 : 12;
   show('game');
   document.getElementById('gTimer').textContent = '';
   if (mode === 'blitz') {
@@ -604,11 +665,22 @@ function renderQuestion(q) {
   if (q.type === 'cn') {
     document.getElementById('qtag').textContent = '看词选义';
     qw.textContent = w.en; qipa.textContent = w.ipa;
+    setTimeout(() => speak(w.en), 200);
     box.classList.remove('hidden');
     renderOptions(q, box);
   } else if (q.type === 'en') {
     document.getElementById('qtag').textContent = '看义选词';
     qw.classList.add('small'); qw.textContent = w.cn; qpos.textContent = w.pos;
+    box.classList.remove('hidden');
+    renderOptions(q, box);
+  } else if (q.type === 'listen-cn') {
+    document.getElementById('qtag').textContent = '听音选义';
+    qw.innerHTML = '';
+    const sp2 = document.createElement('button');
+    sp2.className = 'speakbtn'; sp2.innerHTML = '🔊 播放';
+    sp2.onclick = () => speak(w.en);
+    qw.appendChild(sp2);
+    setTimeout(() => speak(w.en), 250);
     box.classList.remove('hidden');
     renderOptions(q, box);
   } else if (q.type === 'listen') {
@@ -737,6 +809,7 @@ function answer(ok, btn, chosen) {
       document.getElementById('spellHint').textContent = '正确：' + q.answer;
     }
   }
+  setTimeout(() => speak(w.en), ok ? 120 : 450);
   const fb = document.getElementById('feedback');
   fb.textContent = ok ? (G.combo >= 5 ? '🔥 连击 ' + G.combo + '！' : '✓ 对了') : '✗ 正确答案：' + q.answer;
   fb.className = 'feedback ' + (ok ? 'ok' : 'bad');
@@ -842,11 +915,12 @@ function updateHome() {
   document.getElementById('wrongSub').textContent = wrongN ? (wrongN + ' 个错词等你复仇') : '错词本为空';
   ensureDaily();
   const left = Math.max(0, DAILY_TARGET - (st.daily.answered || 0));
-  const newLeft = Math.max(0, NEW_PER_DAY - (st.daily.newCount || 0));
-  const hs = document.getElementById('heroSub'); if (hs) hs.textContent = left > 0 ? ('今日进度 ' + (st.daily.answered||0) + ' / ' + DAILY_TARGET + ' 题 · 新词 ' + (st.daily.newCount||0) + '/' + NEW_PER_DAY) : '今日已完成 ✅ 明天继续';
+  const newLeft = Math.max(0, newPerDay() - (st.daily.newCount || 0));
+  updateSprintUI();
+  const hs = document.getElementById('heroSub'); if (hs) hs.textContent = left > 0 ? ('今日进度 ' + (st.daily.answered||0) + ' / ' + DAILY_TARGET + ' 题 · 新词 ' + (st.daily.newCount||0) + '/' + newPerDay()) : '今日已完成 ✅ 明天继续';
   const hb = document.getElementById('heroBar'); if (hb) hb.style.width = Math.min(100, (st.daily.answered||0) / DAILY_TARGET * 100) + '%';
   document.getElementById('dailySub').textContent = left > 0
-    ? ('今天还剩 ' + left + ' 题 · 复习优先 · 新词额度 ' + newLeft + '/' + NEW_PER_DAY)
+    ? ('今天还剩 ' + left + ' 题 · 复习优先 · 新词额度 ' + newLeft + '/' + newPerDay())
     : '今日已完成 ✅ 可再来一局';
   const chips = document.getElementById('unitChips');
   if (!chips.children.length) {
@@ -882,6 +956,22 @@ function renderChips() {
   });
 }
 
+function updateSprintUI() {
+  const btn = document.getElementById('sprintToggle');
+  const info = document.getElementById('sprintInfo');
+  const ed = document.getElementById('examDate');
+  if (!btn || !info) return;
+  btn.textContent = st.sprint.on ? '已开启 ✓' : '开启';
+  btn.className = st.sprint.on ? 'btn ghost' : 'btn';
+  if (ed && st.sprint.exam) ed.value = st.sprint.exam;
+  const un = unseenCount(), dl = daysLeft();
+  if (st.sprint.on) {
+    info.innerHTML = '距考试 <b>' + dl + '</b> 天 · 还剩 <b>' + un + '</b> 个没见过的词 → 每天 <b>' + newPerDay() + '</b> 个新词<br>全程听音选择题（无打字）· 每题自动朗读 · 答完再读一遍';
+  } else {
+    info.textContent = '开启后：按剩余天数分配新词（1 周过完 581 词）、关闭打字题、每题自动朗读';
+  }
+}
+
 /* ---------- nav ---------- */
 const SECTIONS = ['home', 'game', 'result', 'gacha', 'album', 'settings'];
 function show(id) {
@@ -897,7 +987,23 @@ document.getElementById('btnGacha').onclick = drawCard;
 document.getElementById('gachaAgain').onclick = drawCard;
 document.getElementById('gachaHome').onclick = () => show('home');
 document.getElementById('btnAlbum').onclick = () => { renderAlbum(); show('album'); };
-document.getElementById('btnSettings').onclick = () => show('settings');
+document.getElementById('btnSettings').onclick = () => {
+  document.getElementById('inputToggle').textContent = '打字题：' + (st.settings.input === false ? '关' : '开');
+  show('settings');
+};
+document.getElementById('sprintToggle').onclick = () => {
+  st.sprint.on = !st.sprint.on; save(); updateHome();
+  if (st.sprint.on) alert('冲刺已开启：每天 ' + newPerDay() + ' 个新词，打字题已关闭，每题自动朗读');
+};
+document.getElementById('examDate').onchange = e => {
+  st.sprint.exam = e.target.value || ''; save(); updateHome();
+};
+document.getElementById('inputToggle').onclick = () => {
+  st.settings.input = st.settings.input === false ? true : false;
+  save();
+  document.getElementById('inputToggle').textContent = '打字题：' + (st.settings.input === false ? '关' : '开');
+  if (st.sprint.on) alert('冲刺模式下打字题固定关闭');
+};
 document.getElementById('rHome').onclick = () => show('home');
 document.getElementById('rAgain').onclick = () => startGame(G.mode);
 document.querySelectorAll('.mode').forEach(el => el.onclick = () => startGame(el.dataset.mode));
