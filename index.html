@@ -111,6 +111,9 @@ h1,h2,h3{margin:0}
 .feedback{margin-top:12px;text-align:center;font-size:15px;font-weight:700;min-height:22px}
 .feedback.ok{color:var(--ok)}
 .feedback.bad{color:var(--bad)}
+.skipbtn{margin-top:10px;display:block;margin-left:auto;margin-right:auto;background:rgba(255,255,255,.1);border:1px solid var(--line);color:var(--fg,#fff);padding:9px 18px;border-radius:999px;font-size:14px;font-weight:700;cursor:pointer}
+.fbword{display:block;margin-top:6px;font-size:19px;letter-spacing:.3px}
+.fbcn{display:block;margin-top:2px;font-size:13px;font-weight:500;opacity:.75}
 .speakbtn{display:inline-flex;align-items:center;gap:8px;padding:14px 22px;border-radius:18px;border:1px solid var(--line);background:rgba(124,92,255,.18);font-size:18px;font-weight:700;cursor:pointer;color:#fff}
 
 /* ---------- RESULT ---------- */
@@ -867,13 +870,28 @@ function answer(ok, btn, chosen) {
     ? (G.promptAudio || Promise.resolve())                                 // 英文题：题干已读完，等它读完再走
     : sleep(ok ? 120 : 400).then(() => speak(w.en, w.id));                 // 中文题：答完才出声（不提前剧透），读完再走
   const fb = document.getElementById('feedback');
-  fb.textContent = ok ? (G.combo >= 5 ? '🔥 连击 ' + G.combo + '！' : '✓ 对了') : '✗ 正确答案：' + q.answer;
   fb.className = 'feedback ' + (ok ? 'ok' : 'bad');
-  if (ok && G.combo >= 5) floatText('COMBO ' + G.combo);
-  if (ok) floatText('+⚡');
+  if (ok) {
+    fb.textContent = G.combo >= 5 ? '🔥 连击 ' + G.combo + '！' : '✓ 对了';
+    if (G.combo >= 5) floatText('COMBO ' + G.combo);
+    floatText('+⚡');
+  } else {
+    fb.innerHTML = '✗ 正确答案：'
+      + '<span class="fbword">' + esc(w.en) + (w.ipa ? ' <span class="fbcn" style="display:inline">' + esc(w.ipa) + '</span>' : '') + '</span>'
+      + '<span class="fbcn">' + esc(cnText(w)) + '</span>';
+    const sk = document.createElement('button');
+    sk.className = 'skipbtn'; sk.textContent = '我记住了 ▸';
+    fb.appendChild(sk);   // onclick 在下面 race 里绑（点一下立即进下一题）
+  }
   updateHud();
-  // 等：反馈展示最少 0.5s/1.1s + 音频彻底读完 → 再跳下一题
-  Promise.all([afterAudio, sleep(ok ? 520 : 1100)]).then(() => { G.locked = false; nextQuestion(); });
+  // 答对：音频读完就走（最少 0.52s）；答错：读完音频后再停 2.6s 看答案（可点按钮提前结束）
+  const wait = ok
+    ? Promise.all([afterAudio, sleep(520)])
+    : Promise.race([
+        Promise.all([afterAudio.then(() => sleep(2600)), sleep(1600)]),
+        new Promise(r => { const b = fb.querySelector('.skipbtn'); if (b) b.onclick = r; })
+      ]);
+  wait.then(() => { G.locked = false; nextQuestion(); });
 }
 function floatText(t) {
   const d = document.createElement('div');
