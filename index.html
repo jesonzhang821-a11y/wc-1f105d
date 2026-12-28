@@ -459,6 +459,7 @@ function qTypeFor(lv) {
   if (lv === 3) return 'spell-hint';
   return 'spell';
 }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function distractors(target, p, key, n, samePos) {
   const vals = new Set([target[key]]);
@@ -598,30 +599,44 @@ if (ttsOK()) {
   try { speechSynthesis.addEventListener('voiceschanged', pickVoice); } catch (e) {}
 }
 function speakTTS(text) {
-  if (!ttsOK()) return;
-  try {
-    const u = new SpeechSynthesisUtterance(text);
-    const v = enVoice || pickVoice();
-    if (v) u.voice = v;
-    u.lang = (v && v.lang) || 'en-US';
-    u.rate = 0.9;
-    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
-    setTimeout(() => { try { speechSynthesis.speak(u); } catch (e) {} }, 60);
-  } catch (e) {}
-}
-/* 优先播预生成音频（audio/<id>.mp3，手机/电脑都能响）；拿不到再退回浏览器 TTS */
-function speak(text, id) {
-  if (AUD && id) {
+  return new Promise(res => {
+    if (!ttsOK()) return res();
     try {
-      AUD.pause();
-      AUD.src = 'audio/' + id + '.mp3';
-      AUD.playbackRate = 0.95;
-      const pr = AUD.play();
-      if (pr && pr.catch) pr.catch(() => speakTTS(text));
-      return;
-    } catch (e) {}
-  }
-  speakTTS(text);
+      const u = new SpeechSynthesisUtterance(text);
+      const v = enVoice || pickVoice();
+      if (v) u.voice = v;
+      u.lang = (v && v.lang) || 'en-US';
+      u.rate = 0.9;
+      let done = false;
+      const fin = () => { if (!done) { done = true; res(); } };
+      u.onend = fin; u.onerror = fin;
+      setTimeout(fin, 1800);                       // 兜底
+      if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+      setTimeout(() => { try { speechSynthesis.speak(u); } catch (e) { fin(); } }, 60);
+    } catch (e) { res(); }
+  });
+}
+/* 播完才 resolve 的 speak：先试预生成 mp3，失败退回 TTS */
+function speak(text, id) {
+  return new Promise(res => {
+    let finished = false;
+    const fin = () => { if (!finished) { finished = true; res(); } };
+    if (AUD && id) {
+      try {
+        AUD.onended = fin;
+        AUD.onerror = () => speakTTS(text).then(fin);
+        AUD.pause();
+        AUD.src = 'audio/' + id + '.mp3';
+        AUD.playbackRate = 0.95;
+        const pr = AUD.play();
+        if (pr && pr.catch) pr.catch(() => speakTTS(text).then(fin));
+        setTimeout(() => { if (AUD.error || AUD.networkState === 3) fin(); }, 900);   // 真加载不出来才放行（慢网不误杀）
+        setTimeout(fin, 4000);                                                       // 硬兜底
+        return;
+      } catch (e) {}
+    }
+    speakTTS(text).then(fin);
+  });
 }
 
 /* ---------- tiny sound fx ---------- */
@@ -675,7 +690,7 @@ function nextQuestion() {
   const p = pool();
   const q = makeQuestion(p, G.mode);
   if (!q) { G.endReason = 'quota'; return endGame(); }
-  G.q = q; G.locked = false;
+  G.q = q; G.locked = false; G.promptAudio = null;
   renderQuestion(q);
 }
 function renderQuestion(q) {
@@ -702,8 +717,8 @@ function renderQuestion(q) {
     document.getElementById('qtag').textContent = '看词选义';
     qw.textContent = w.en; qipa.textContent = w.ipa;
     qw.style.cursor = 'pointer'; qw.title = '点一下重听';
-    qw.onclick = () => speak(w.en, w.id);
-    setTimeout(() => speak(w.en, w.id), 200);
+    qw.onclick = () => { G.promptAudio = speak(w.en, w.id); };
+    setTimeout(() => { G.promptAudio = speak(w.en, w.id); }, 200);
     box.classList.remove('hidden');
     renderOptions(q, box);
   } else if (q.type === 'en') {
@@ -716,9 +731,9 @@ function renderQuestion(q) {
     qw.innerHTML = '';
     const sp2 = document.createElement('button');
     sp2.className = 'speakbtn'; sp2.innerHTML = '🔊 播放';
-    sp2.onclick = () => speak(w.en, w.id);
+    sp2.onclick = () => { G.promptAudio = speak(w.en, w.id); };
     qw.appendChild(sp2);
-    setTimeout(() => speak(w.en, w.id), 250);
+    setTimeout(() => { G.promptAudio = speak(w.en, w.id); }, 250);
     box.classList.remove('hidden');
     renderOptions(q, box);
   } else if (q.type === 'listen') {
@@ -726,9 +741,9 @@ function renderQuestion(q) {
     qw.innerHTML = '';
     const sp = document.createElement('button');
     sp.className = 'speakbtn'; sp.innerHTML = '🔊 播放';
-    sp.onclick = () => speak(w.en, w.id);
+    sp.onclick = () => { G.promptAudio = speak(w.en, w.id); };
     qw.appendChild(sp);
-    setTimeout(() => speak(w.en, w.id), 250);
+    setTimeout(() => { G.promptAudio = speak(w.en, w.id); }, 250);
     box.classList.remove('hidden');
     renderOptions(q, box);
   } else {
@@ -847,14 +862,18 @@ function answer(ok, btn, chosen) {
       document.getElementById('spellHint').textContent = '正确：' + q.answer;
     }
   }
-  setTimeout(() => speak(w.en, w.id), ok ? 120 : 450);
+  const spokeAtRender = (q.type === 'cn' || q.type === 'listen' || q.type === 'listen-cn');
+  const afterAudio = spokeAtRender
+    ? (G.promptAudio || Promise.resolve())                                 // 英文题：题干已读完，等它读完再走
+    : sleep(ok ? 120 : 400).then(() => speak(w.en, w.id));                 // 中文题：答完才出声（不提前剧透），读完再走
   const fb = document.getElementById('feedback');
   fb.textContent = ok ? (G.combo >= 5 ? '🔥 连击 ' + G.combo + '！' : '✓ 对了') : '✗ 正确答案：' + q.answer;
   fb.className = 'feedback ' + (ok ? 'ok' : 'bad');
   if (ok && G.combo >= 5) floatText('COMBO ' + G.combo);
   if (ok) floatText('+⚡');
   updateHud();
-  setTimeout(() => { G.locked = false; nextQuestion(); }, ok ? 520 : 1100);
+  // 等：反馈展示最少 0.5s/1.1s + 音频彻底读完 → 再跳下一题
+  Promise.all([afterAudio, sleep(ok ? 520 : 1100)]).then(() => { G.locked = false; nextQuestion(); });
 }
 function floatText(t) {
   const d = document.createElement('div');
