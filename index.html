@@ -665,6 +665,8 @@ function renderQuestion(q) {
   if (q.type === 'cn') {
     document.getElementById('qtag').textContent = '看词选义';
     qw.textContent = w.en; qipa.textContent = w.ipa;
+    qw.style.cursor = 'pointer'; qw.title = '点一下重听';
+    qw.onclick = () => speak(w.en);
     setTimeout(() => speak(w.en), 200);
     box.classList.remove('hidden');
     renderOptions(q, box);
@@ -1030,6 +1032,11 @@ document.getElementById('resetBtn').onclick = () => {
   st = defaultState(); st.units = units; st.custom = custom;
   save(); updateHome(); alert('已重置');
 };
+document.addEventListener('pointerdown', () => {
+  if (G.audioUnlocked) return;
+  G.audioUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+}, { once: true });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (!document.getElementById('game').classList.contains('hidden')) { clearInterval(G.timer); show('home'); } }
 });
